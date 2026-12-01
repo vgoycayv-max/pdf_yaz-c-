@@ -34,6 +34,20 @@ jobs:
           sed -i 's/<application/<application android:largeHeap="true"/' android/app/src/main/AndroidManifest.xml
           echo "org.gradle.jvmargs=-Xmx4g" >> android/gradle.properties
 
+      - name: Eski eklentileri yeni Android surumune uyumlu yap
+        run: |
+          mkdir -p $HOME/.gradle/init.d
+          cat > $HOME/.gradle/init.d/compilesdk.gradle <<'GRADLE'
+          allprojects {
+            afterEvaluate { p ->
+              def ext = p.extensions.findByName('android')
+              if (ext != null) {
+                ext.compileSdkVersion 36
+              }
+            }
+          }
+          GRADLE
+
       - run: flutter pub get
 
       - name: APK derle
