@@ -209,6 +209,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String? _name;
   String? _key;
   int _count = 0;
+  bool _countKnown = true;
   int _page = 0;
   _Pg? _cur;
   final Map<int, _Pg> _cache = {};
@@ -419,35 +420,55 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
+  /// PDF dosyasinin icinden sayfa sayisini okur (sayfalari cizmeden, aninda).
+  int _guessCount(Uint8List b) {
+    final s = latin1.decode(b, allowInvalid: true);
+    var best = 0;
+    for (final m
+        in RegExp(r'<<[^<>]*?/Type\s*/Pages\b[^<>]*?>>').allMatches(s)) {
+      final t = m.group(0)!;
+      if (t.contains('/Parent')) continue;
+      final c = RegExp(r'/Count\s+(\d+)').firstMatch(t);
+      if (c != null) best = math.max(best, int.parse(c.group(1)!));
+    }
+    return best;
+  }
+
+  /// Sayi dosyadan okunamazsa: arkada sayfalari sayar, sen beklemeden okursun.
+  Future<void> _countInBackground(Uint8List b) async {
+    var n = 0;
+    try {
+      await for (final _ in Printing.raster(b, dpi: 6)) {
+        if (!identical(_bytes, b) || !mounted) return;
+        n++;
+        if (n % 5 == 0 || n == 1) setState(() => _count = math.max(_count, n));
+      }
+    } catch (_) {}
+    if (!identical(_bytes, b) || !mounted) return;
+    setState(() {
+      _count = math.max(1, n);
+      _countKnown = true;
+    });
+  }
+
   Future<void> _open() async {
     final r = await FilePicker.platform
         .pickFiles(type: FileType.custom, allowedExtensions: ['pdf']);
     if (r == null || r.files.isEmpty || r.files.first.path == null) return;
     final f = r.files.first;
     try {
-      final res = await _withBusy<List<Object>>(
-        'PDF okunuyor, sayfalar sayılıyor...\n(Büyük kitapta biraz sürebilir)',
-        () async {
-          final b = await File(f.path!).readAsBytes();
-          var n = 0;
-          await for (final _ in Printing.raster(b, dpi: 12)) {
-            n++;
-          }
-          return <Object>[b, n];
-        },
+      final b = await _withBusy<Uint8List>(
+        'PDF okunuyor...',
+        () => File(f.path!).readAsBytes(),
       );
-      final b = res[0] as Uint8List;
-      final n = res[1] as int;
-      if (n == 0) {
-        _toast('Bu PDF içinde sayfa bulunamadı');
-        return;
-      }
+      final guess = _guessCount(b);
       _finish();
       paras.clear();
       _cache.clear();
       _bytes = b;
       _name = f.name;
-      _count = n;
+      _count = guess > 0 ? guess : 1;
+      _countKnown = guess > 0;
       _page = 0;
       _cur = null;
       _key =
@@ -456,6 +477,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {});
       _show(_page);
+      if (!_countKnown) _countInBackground(b);
     } catch (e) {
       _toast('PDF açılamadı: $e');
     }
@@ -645,6 +667,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _saveDialog() async {
     if (_bytes == null) return;
+    if (!_countKnown) {
+      _toast('Sayfalar arkada sayılıyor, bitince kaydedebilirsin');
+      return;
+    }
     var only = false;
     var dpi = 150;
     final ok = await showDialog<bool>(
@@ -1139,7 +1165,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   ),
                   TextButton(
                     onPressed: _gotoDialog,
-                    child: Text('${_page + 1} / $_count'),
+                    child: Text('${_page + 1} / $_count${_countKnown ? '' : '…'}'),
                   ),
                   IconButton(
                     tooltip: 'Sonraki sayfa',
